@@ -69,6 +69,11 @@ jobs:
   # found later.
   audit:
     runs-on: ubuntu-latest
+    # The audit action reports through a check run, which the default
+    # read-only token may not create.
+    permissions:
+      contents: read
+      checks: write
     steps:
       - uses: actions/checkout@v7
       - uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0

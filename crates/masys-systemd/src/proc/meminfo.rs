@@ -35,7 +35,7 @@ pub fn parse_swaps_zram_percent(text: &str) -> Option<f32> {
         size += s;
         used += u;
     }
-    (size > 0).then(|| used as f32 * 100.0 / size as f32)
+    (size > 0).then_some(used as f32 * 100.0 / size as f32)
 }
 
 /// `used` is `MemTotal - MemAvailable`, not `MemTotal - MemFree`.
