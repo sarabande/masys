@@ -547,3 +547,101 @@ pub struct ActionRow {
     /// persistence-ownership guard).
     pub dimmed: bool,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nothing read, nothing identified - the baseline every other case
+    /// in this module is a diff against.
+    fn blank_overview() -> Overview {
+        Overview {
+            machine: None,
+            system_state: SystemState::Running,
+            unit_count: None,
+            load_1: None,
+            load_5: None,
+            load_15: None,
+            uptime_secs: None,
+            net_throughput: None,
+            disk_throughput: None,
+            cpu_percent: None,
+            cpu_pressure: None,
+            io_pressure: None,
+            memory_pressure: None,
+            mem_used_bytes: None,
+            mem_total_bytes: None,
+            zram_percent: None,
+            swap_free_bytes: None,
+            clock_synced: Reading {
+                value: true,
+                severity: Severity::Normal,
+            },
+            smart_ok: None,
+            pending_reboot: None,
+        }
+    }
+
+    /// `Status` and `Health` can never be empty, per `Overview::parts`'s
+    /// own doc - this is what holds that promise to its word even when
+    /// every optional reading is absent.
+    #[test]
+    fn status_and_health_are_always_present_even_with_nothing_else() {
+        assert_eq!(
+            blank_overview().parts(),
+            vec![OverviewPart::Status, OverviewPart::Health]
+        );
+    }
+
+    /// `Identity` needs a non-empty distro *or* kernel string - an empty
+    /// `Machine` must not be mistaken for an identified one.
+    #[test]
+    fn identity_needs_a_nonempty_distro_or_kernel() {
+        let mut overview = blank_overview();
+        overview.machine = Some(Machine {
+            distro: String::new(),
+            kernel: String::new(),
+            arch: String::new(),
+            cpu_model: String::new(),
+            cpu_cores: 0,
+        });
+        assert!(!overview.parts().contains(&OverviewPart::Identity));
+
+        overview.machine = Some(Machine {
+            distro: "NixOS 26.11".to_string(),
+            kernel: String::new(),
+            arch: String::new(),
+            cpu_model: String::new(),
+            cpu_cores: 0,
+        });
+        assert!(overview.parts().contains(&OverviewPart::Identity));
+    }
+
+    /// `Resources` needs the *pair* `mem_used_bytes` and `mem_total_bytes`
+    /// - half the pair must not be enough, since a percentage needs both.
+    #[test]
+    fn resources_needs_the_full_memory_pair_not_half_of_it() {
+        let mut overview = blank_overview();
+        assert!(!overview.parts().contains(&OverviewPart::Resources));
+
+        overview.mem_used_bytes = Some(Reading {
+            value: 1024,
+            severity: Severity::Normal,
+        });
+        assert!(!overview.parts().contains(&OverviewPart::Resources));
+
+        overview.mem_total_bytes = Some(2048);
+        assert!(overview.parts().contains(&OverviewPart::Resources));
+    }
+
+    /// The `Pressure` line also carries free swap, per its own doc - so
+    /// swap alone, with no PSI reading at all, must still draw the line.
+    #[test]
+    fn pressure_line_appears_for_free_swap_alone() {
+        let mut overview = blank_overview();
+        assert!(!overview.parts().contains(&OverviewPart::Pressure));
+
+        overview.swap_free_bytes = Some(512);
+        assert!(overview.parts().contains(&OverviewPart::Pressure));
+    }
+}

@@ -63,3 +63,59 @@ pub fn pressure_word(resource: PressureResource) -> &'static str {
         PressureResource::Memory => "memory",
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn human_bytes_under_a_kilobyte_is_plain() {
+        assert_eq!(human_bytes(0), "0B");
+        assert_eq!(human_bytes(500), "500B");
+        assert_eq!(human_bytes(1023), "1023B");
+    }
+
+    /// The one-decimal-vs-none split happens at 10 of whatever unit, not
+    /// at the unit boundary itself.
+    #[test]
+    fn human_bytes_switches_precision_at_ten() {
+        assert_eq!(human_bytes(9 * 1024), "9.0K");
+        assert_eq!(human_bytes(10 * 1024), "10K");
+    }
+
+    #[test]
+    fn human_bytes_picks_the_largest_unit_that_fits() {
+        assert_eq!(human_bytes(1024), "1.0K");
+        assert_eq!(human_bytes(1024 * 1024), "1.0M");
+        assert_eq!(human_bytes(1024 * 1024 * 1024), "1.0G");
+        assert_eq!(human_bytes(1u64 << 40), "1.0T");
+    }
+
+    #[test]
+    fn human_duration_under_an_hour_is_minutes_only() {
+        assert_eq!(human_duration(0), "0m");
+        assert_eq!(human_duration(30 * 60_000), "30m");
+    }
+
+    /// Exactly on the hour must not print "1h 0m".
+    #[test]
+    fn human_duration_drops_a_zero_minute_remainder() {
+        assert_eq!(human_duration(60 * 60_000), "1h");
+        assert_eq!(human_duration(90 * 60_000), "1h 30m");
+    }
+
+    /// Exactly on the day must not print "1d 0h", and the doc's own
+    /// worked example - the biggest two non-zero units - holds.
+    #[test]
+    fn human_duration_drops_a_zero_hour_remainder() {
+        assert_eq!(human_duration(24 * 60 * 60_000), "1d");
+        assert_eq!(human_duration(187_200_000), "2d 4h");
+    }
+
+    #[test]
+    fn pressure_word_names_each_resource() {
+        assert_eq!(pressure_word(PressureResource::Cpu), "cpu");
+        assert_eq!(pressure_word(PressureResource::Io), "io");
+        assert_eq!(pressure_word(PressureResource::Memory), "memory");
+    }
+}

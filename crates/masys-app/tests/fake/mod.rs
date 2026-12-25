@@ -13,7 +13,7 @@ use masys_domain::error::MasysError;
 use masys_domain::journal::{Entry, Priority};
 use masys_domain::platform::{BootPressure, Ownership, PendingReboot, PlatformId};
 use masys_domain::sample::{Snapshot, SystemState};
-use masys_domain::service::{IoNiceClass, PlatformService, Signal, SystemService};
+use masys_domain::service::{IoNiceClass, PlatformService, Signal, SystemService, UnitVerb};
 use masys_domain::unit::Unit;
 
 pub struct FakeSystemService {
@@ -215,48 +215,20 @@ impl SystemService for FakeSystemService {
         }
         Ok(self.proc_details.get(&pid).cloned().unwrap_or_default())
     }
-    fn start(&self, unit: &str) -> Result<(), MasysError> {
-        self.calls.borrow_mut().push(format!("start {unit}"));
-        self.outcome()
-    }
-    fn stop(&self, unit: &str) -> Result<(), MasysError> {
-        self.calls.borrow_mut().push(format!("stop {unit}"));
-        self.outcome()
-    }
-    fn restart(&self, unit: &str) -> Result<(), MasysError> {
-        self.calls.borrow_mut().push(format!("restart {unit}"));
-        self.outcome()
-    }
-    fn reload(&self, unit: &str) -> Result<(), MasysError> {
-        self.calls.borrow_mut().push(format!("reload {unit}"));
-        self.outcome()
-    }
-    fn try_restart(&self, unit: &str) -> Result<(), MasysError> {
-        self.calls.borrow_mut().push(format!("try-restart {unit}"));
-        self.outcome()
-    }
-    fn reset_failed(&self, unit: &str) -> Result<(), MasysError> {
-        self.calls.borrow_mut().push(format!("reset-failed {unit}"));
-        self.outcome()
-    }
-
-    fn enable(&self, unit: &str) -> Result<(), MasysError> {
-        self.calls.borrow_mut().push(format!("enable {unit}"));
-        self.outcome()
-    }
-
-    fn disable(&self, unit: &str) -> Result<(), MasysError> {
-        self.calls.borrow_mut().push(format!("disable {unit}"));
-        self.outcome()
-    }
-
-    fn mask(&self, unit: &str) -> Result<(), MasysError> {
-        self.calls.borrow_mut().push(format!("mask {unit}"));
-        self.outcome()
-    }
-
-    fn unmask(&self, unit: &str) -> Result<(), MasysError> {
-        self.calls.borrow_mut().push(format!("unmask {unit}"));
+    fn unit_verb(&self, unit: &str, verb: UnitVerb) -> Result<(), MasysError> {
+        let word = match verb {
+            UnitVerb::Start => "start",
+            UnitVerb::Stop => "stop",
+            UnitVerb::Restart => "restart",
+            UnitVerb::TryRestart => "try-restart",
+            UnitVerb::Reload => "reload",
+            UnitVerb::Enable => "enable",
+            UnitVerb::Disable => "disable",
+            UnitVerb::Mask => "mask",
+            UnitVerb::Unmask => "unmask",
+            UnitVerb::ResetFailed => "reset-failed",
+        };
+        self.calls.borrow_mut().push(format!("{word} {unit}"));
         self.outcome()
     }
 

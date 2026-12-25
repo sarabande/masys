@@ -21,6 +21,7 @@
 pub mod actions;
 pub mod journal;
 pub mod machine;
+pub mod poller;
 pub mod proc;
 pub mod restarts;
 pub mod sd_journal;
@@ -34,18 +35,10 @@ use std::time::Instant;
 use masys_domain::error::MasysError;
 use masys_domain::journal::{Entry, Priority};
 use masys_domain::sample::{OomKill, Snapshot, SystemState};
-use masys_domain::service::{IoNiceClass, Signal, SystemService};
+use masys_domain::service::{IoNiceClass, Signal, SystemService, UnitVerb};
 use masys_domain::unit::Unit;
 use zbus::blocking::Connection;
 use zbus::zvariant::OwnedObjectPath;
-
-use units::ColdCache;
-
-/// How long a unit's rarely-changing properties are trusted before being
-/// re-read. Sixty seconds against a five-second unit poll means the extra
-/// round-trips are paid on one poll in twelve; the design measured the
-/// difference as 114 ms versus 70 ms.
-const COLD_TTL_MS: u64 = 60_000;
 
 pub fn system_state_of(raw: &str) -> SystemState {
     match raw {
@@ -79,12 +72,7 @@ pub struct SystemdService {
     /// `SystemService` takes `&self` throughout, so the two caches need
     /// interior mutability. Single-threaded by the design's event-loop
     /// model, so `RefCell` rather than a lock.
-    restarts: RefCell<restarts::RestartHistory>,
-    cold: RefCell<ColdCache>,
-    /// `StateChangeTimestamp` per unit, held against the state it
-    /// describes - see `units::StateStamps` for why that is sound.
-    stamps: RefCell<units::StateStamps>,
-    flapping_window_ms: u64,
+    poller: RefCell<poller::UnitPoller>,
 }
 
 impl SystemdService {
@@ -101,11 +89,11 @@ impl SystemdService {
             boot_secs: proc::boot_time_secs(&proc_stat)?,
             machine: machine::read_machine(),
             clock_ticks: proc::clock_ticks_per_second(),
-            restarts: RefCell::new(Self::recovered_history(flapping_window_ms)),
-            cold: RefCell::new(ColdCache::default()),
-            stamps: RefCell::new(units::StateStamps::default()),
+            poller: RefCell::new(poller::UnitPoller::new(
+                Self::recovered_history(flapping_window_ms),
+                flapping_window_ms,
+            )),
             reader: RefCell::new(None),
-            flapping_window_ms,
         })
     }
 
@@ -264,128 +252,11 @@ impl SystemService for SystemdService {
     }
 
     fn units(&self) -> Result<Vec<Unit>, MasysError> {
-        let listed: Vec<units::ListedUnit> = self
-            .conn
-            .call_method(
-                Some(units::DEST),
-                units::MANAGER_PATH,
-                Some(units::MANAGER_IF),
-                "ListUnits",
-                &(),
-            )
-            .and_then(|reply| reply.body().deserialize())
-            .map_err(|e| MasysError::System(format!("ListUnits: {e}")))?;
-
-        let now = Self::now_unix_ms();
-        let mut cold = self.cold.borrow_mut();
-        // Re-read the rarely-changing properties periodically. Without
-        // this a unit enabled outside masys would show its old state for
-        // the life of the process, since nothing above can reach in and
-        // refresh a service `App` has taken ownership of.
-        cold.expire_if_stale(self.origin.elapsed().as_millis() as u64, COLD_TTL_MS);
-        let mut restarts = self.restarts.borrow_mut();
-        let mut out = Vec::new();
-        let mut live: std::collections::HashSet<&str> = std::collections::HashSet::new();
-
-        let mut stamps = self.stamps.borrow_mut();
-
-        // Every unit systemd knows, `.device` included. They used to be
-        // dropped here for costing a round trip each; nothing costs a
-        // round trip each any more.
-        for row in listed.iter() {
-            let (name, path) = (&row.0, &row.6);
-            let (raw_active, raw_sub) = (&row.3, &row.4);
-            let kind = units::kind_of(name);
-            let is_service = kind == masys_domain::unit::UnitKind::Service;
-            live.insert(name.as_str());
-
-            // Cold properties are fetched once per unit and reused; the
-            // cache expires itself on a slow tick.
-            let cached = match cold.get(name) {
-                Some(properties) => properties.clone(),
-                None => {
-                    let fresh = units::read_cold(&self.conn, path, kind);
-                    cold.insert(name.clone(), fresh.clone());
-                    fresh
-                }
-            };
-
-            let active_state = units::active_state_of(raw_active);
-
-            // Only a failed unit's exit code is worth a round trip. This
-            // was read for every service and then discarded for all but
-            // the failed ones - 137 of 138 on this host, every poll.
-            let exit_code = units::wants_exit_code(active_state)
-                .then(|| units::get_i32(&self.conn, path, units::SERVICE_IF, "ExecMainStatus").ok())
-                .flatten();
-
-            // The restart counter is the one hot property with no cheaper
-            // source: flapping is derived from it rising between polls.
-            //
-            // `None` is "could not read", and is *not* zero. This was
-            // `unwrap_or(0)`, and the collapse fabricated findings: a
-            // failed `Get` reads as a counter that fell to nothing,
-            // `observe` re-baselines on the fall, and the next good poll
-            // replays the unit's whole lifetime count as restarts dated
-            // to that moment. Three lifetime restarts on a service that
-            // has been up for months was enough to put `FlappingUnit` on
-            // the Status buffer. `StateChangeTimestamp` below has always
-            // treated its own failure as a failure; this now matches it.
-            let n_restarts = match is_service {
-                true => units::get_u32(&self.conn, path, units::SERVICE_IF, "NRestarts").ok(),
-                // Not a service: there is no counter to read, which is a
-                // real answer rather than a failed look.
-                false => Some(0),
-            };
-            // A rise means the unit went away and came back, which
-            // `ListUnits` may not have caught between two polls - so the
-            // cached timestamp describes a state it has since left.
-            if is_service && n_restarts.is_some_and(|n| restarts.count_rose(name, n)) {
-                stamps.forget(name);
-            }
-
-            let since_ms = match stamps.get(name, raw_active, raw_sub) {
-                Some(cached) => cached,
-                // A unit can vanish between ListUnits and the property
-                // fetch; dropping it is correct, failing the poll is not.
-                None => {
-                    let Ok(since_us) =
-                        units::get_u64(&self.conn, path, units::UNIT_IF, "StateChangeTimestamp")
-                    else {
-                        continue;
-                    };
-                    stamps.insert(name, raw_active, raw_sub, since_us / 1000);
-                    since_us / 1000
-                }
-            };
-
-            out.push(Unit {
-                kind,
-                active_state,
-                sub_state: raw_sub.clone(),
-                exit_code,
-                enabled: cached.enabled,
-                restart_timestamps_ms: restarts.observe(
-                    name,
-                    n_restarts,
-                    now,
-                    self.flapping_window_ms,
-                ),
-                since_ms,
-                cgroup: cached.cgroup.clone(),
-                slice: cached.slice.clone(),
-                triggers: cached.triggers.clone(),
-                timer: name
-                    .ends_with(".timer")
-                    .then(|| units::read_timer(&self.conn, path))
-                    .flatten(),
-                name: name.clone(),
-            });
-        }
-        restarts.retain_units(&live);
-        cold.retain_units(&live);
-        stamps.retain_units(&live);
-        Ok(out)
+        self.poller.borrow_mut().poll(
+            &self.conn,
+            Self::now_unix_ms(),
+            self.origin.elapsed().as_millis() as u64,
+        )
     }
 
     fn unit_journal(&self, unit: &str, lines: usize) -> Result<Vec<Entry>, MasysError> {
@@ -485,7 +356,7 @@ impl SystemService for SystemdService {
     /// costs 48x a targeted read. Seven reads for the unit under the
     /// cursor is noise; a hundred would not be.
     fn unit_detail(&self, unit: &str) -> Result<masys_domain::unit::UnitDetail, MasysError> {
-        let path = units::unit_path(&self.conn, unit)?;
+        let path = units::UnitBus::unit_path(&self.conn, unit)?;
         Ok(units::read_detail(&self.conn, &path))
     }
 
@@ -496,39 +367,8 @@ impl SystemService for SystemdService {
         proc::detail::read_proc_detail(pid, &proc::net::read_socket_table())
     }
 
-    fn start(&self, unit: &str) -> Result<(), MasysError> {
-        actions::systemctl("start", unit)
-    }
-    fn stop(&self, unit: &str) -> Result<(), MasysError> {
-        actions::systemctl("stop", unit)
-    }
-    fn restart(&self, unit: &str) -> Result<(), MasysError> {
-        actions::systemctl("restart", unit)
-    }
-    fn reload(&self, unit: &str) -> Result<(), MasysError> {
-        actions::systemctl("reload", unit)
-    }
-    fn try_restart(&self, unit: &str) -> Result<(), MasysError> {
-        actions::systemctl("try-restart", unit)
-    }
-    fn reset_failed(&self, unit: &str) -> Result<(), MasysError> {
-        actions::systemctl("reset-failed", unit)
-    }
-
-    fn enable(&self, unit: &str) -> Result<(), MasysError> {
-        actions::systemctl("enable", unit)
-    }
-
-    fn disable(&self, unit: &str) -> Result<(), MasysError> {
-        actions::systemctl("disable", unit)
-    }
-
-    fn mask(&self, unit: &str) -> Result<(), MasysError> {
-        actions::systemctl("mask", unit)
-    }
-
-    fn unmask(&self, unit: &str) -> Result<(), MasysError> {
-        actions::systemctl("unmask", unit)
+    fn unit_verb(&self, unit: &str, verb: UnitVerb) -> Result<(), MasysError> {
+        actions::systemctl(actions::verb_arg(verb), unit)
     }
 
     fn edit(&self, unit: &str) -> Result<(), MasysError> {

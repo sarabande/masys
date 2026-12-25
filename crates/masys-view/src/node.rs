@@ -556,3 +556,125 @@ impl Node {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use masys_domain::unit::{ActiveState, UnitKind};
+
+    fn minimal_unit(name: &str) -> Unit {
+        Unit {
+            name: name.to_string(),
+            kind: UnitKind::Service,
+            active_state: ActiveState::Active,
+            sub_state: "running".to_string(),
+            exit_code: None,
+            enabled: true,
+            restart_timestamps_ms: Vec::new(),
+            since_ms: 0,
+            cgroup: None,
+            slice: None,
+            timer: None,
+            triggers: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_spacer_is_neither_a_heading_nor_selectable() {
+        let node = Node::Spacer;
+        assert!(!node.heading());
+        assert!(!node.selectable());
+    }
+
+    #[test]
+    fn a_section_header_is_a_heading_and_selectable() {
+        let node = Node::SectionHeader {
+            title: "Services".to_string(),
+            kind: SectionKind::Units,
+            count: Some(3),
+        };
+        assert!(node.heading());
+        assert!(node.selectable());
+    }
+
+    /// `ProcGroup` is called out in its own doc as counting alongside
+    /// `SectionHeader` for exactly this reason - it heads the processes
+    /// folded under it.
+    #[test]
+    fn a_proc_group_is_a_heading_and_selectable_like_a_section_header() {
+        let node = Node::ProcGroup {
+            name: "sshd.service".to_string(),
+            depth: 0,
+            expanded: true,
+            cpu_percent: 0.0,
+            mem_bytes: 0,
+            read_bytes_per_sec: 0.0,
+            write_bytes_per_sec: 0.0,
+            proc_count: 1,
+        };
+        assert!(node.heading());
+        assert!(node.selectable());
+    }
+
+    /// The exact pair `Node::selectable`'s own doc calls out: a unit row
+    /// takes the cursor, and the detail row opened beneath it must not -
+    /// every verb acts on the row under the cursor, and a detail line has
+    /// nothing to answer for. The doc says review once caught two row
+    /// types that were wrongly selectable by omission; this is what would
+    /// catch that again without a reviewer.
+    #[test]
+    fn a_unit_is_selectable_but_its_opened_detail_is_not() {
+        let unit = Node::Unit {
+            unit: minimal_unit("a.service"),
+            age_ms: Some(1_000),
+            expanded: true,
+            depth: 0,
+            children: false,
+        };
+        assert!(unit.selectable());
+        assert!(!unit.heading());
+
+        let detail = Node::UnitDetail {
+            unit: minimal_unit("a.service"),
+            detail: None,
+        };
+        assert!(!detail.selectable());
+        assert!(!detail.heading());
+    }
+
+    #[test]
+    fn folds_groups_the_sections_that_can_be_folded_under_tab() {
+        assert!(SectionKind::Units.folds());
+        assert!(SectionKind::Journal.folds());
+        assert!(SectionKind::Inputs.folds());
+        assert!(SectionKind::NixUnits.folds());
+        assert!(SectionKind::Packages.folds());
+        assert!(SectionKind::Generations(ProfileKind::System).folds());
+
+        // `System` and `NixStore` always render, as the "checks actually
+        // ran" indicator of their view, so neither has a fold to cycle
+        // into - the doc's own deliberate absences.
+        assert!(!SectionKind::System.folds());
+        assert!(!SectionKind::NixStore.folds());
+        assert!(!SectionKind::FailedUnits.folds());
+    }
+
+    /// Three generations sections are on screen at once, each folding
+    /// separately, so the key has to tell them apart even when their
+    /// titles happen to collide - which the title alone cannot do.
+    #[test]
+    fn fold_key_distinguishes_the_three_generations_sections_the_title_cannot() {
+        let title = "Generations (3)";
+        let system = SectionKind::Generations(ProfileKind::System).fold_key(title);
+        let home = SectionKind::Generations(ProfileKind::Home).fold_key(title);
+        let channels = SectionKind::Generations(ProfileKind::Channels).fold_key(title);
+        assert_ne!(system, home);
+        assert_ne!(home, channels);
+        assert_ne!(system, channels);
+    }
+
+    #[test]
+    fn fold_key_falls_back_to_the_title_for_everything_else() {
+        assert_eq!(SectionKind::Units.fold_key("Services"), "Services");
+    }
+}

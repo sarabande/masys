@@ -23,6 +23,49 @@ pub enum IoNiceClass {
     Idle,
 }
 
+/// What can be asked of a unit that runs to completion - everything
+/// `systemctl` offers here except `edit`, which owns the terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnitVerb {
+    Start,
+    Stop,
+    Restart,
+    /// Restart a unit *only if it is already running*.
+    ///
+    /// The difference from `Restart` is what happens to a stopped unit:
+    /// `Restart` starts it, this leaves it stopped. That makes it the safe
+    /// form for "pick up the new config" across a set of units, where
+    /// `Restart` would silently start whatever somebody had deliberately
+    /// shut down.
+    TryRestart,
+    Reload,
+    /// Enable a unit at boot.
+    ///
+    /// Deferred until the persistence-ownership guard had a shape: on a
+    /// declaratively managed host these either fail outright or are
+    /// undone by the next rebuild, and an "enabled" that silently
+    /// reverts is worse than no button at all.
+    Enable,
+    Disable,
+    /// A symlink to `/dev/null` that makes the unit unstartable by
+    /// anything, including its own dependencies.
+    ///
+    /// Stronger than `Disable`, which only removes it from the boot path:
+    /// a masked unit refuses a manual `Start` too. The symlink lands
+    /// under `/etc/systemd/system`, the same place enable and disable
+    /// write.
+    Mask,
+    Unmask,
+    /// Clear a unit's failed state.
+    ///
+    /// systemd keeps a unit `failed` until something resets it, which is
+    /// what makes `is-system-running` report `degraded` hours after a
+    /// transient fault. Nothing is started, stopped or changed on disk -
+    /// only the marker is dropped, along with the restart-rate limiting
+    /// that came with it.
+    ResetFailed,
+}
+
 /// Local-host system facts and mutations: unit state, `/proc`, journal,
 /// and the runtime operations masys performs. One implementation in v1
 /// (`masys-systemd`, a later plan), reached through this trait so
@@ -130,46 +173,15 @@ pub trait SystemService {
     /// absent fields rather than as an error: the row is still worth
     /// opening for what `Proc` alone carries.
     fn proc_detail(&self, pid: u32) -> Result<crate::proc_detail::ProcDetail, MasysError>;
-    fn start(&self, unit: &str) -> Result<(), MasysError>;
-    fn stop(&self, unit: &str) -> Result<(), MasysError>;
-    fn restart(&self, unit: &str) -> Result<(), MasysError>;
-    fn reload(&self, unit: &str) -> Result<(), MasysError>;
-    /// Restart a unit *only if it is already running*.
+    /// Runs one lifecycle or boot-persistence verb against a unit.
     ///
-    /// The difference from `restart` is what happens to a stopped unit:
-    /// `restart` starts it, `try-restart` leaves it stopped. That makes
-    /// this the safe form for "pick up the new config" across a set of
-    /// units, where `restart` would silently start whatever somebody had
-    /// deliberately shut down.
-    fn try_restart(&self, unit: &str) -> Result<(), MasysError>;
-    /// Clear a unit's failed state.
+    /// Every [`UnitVerb`] is a plain `systemctl <verb> <unit>` that
+    /// returns when it is done. `edit` is not among them: it takes over
+    /// the terminal, so it is its own method.
     ///
-    /// systemd keeps a unit `failed` until something resets it, which is
-    /// what makes `is-system-running` report `degraded` hours after a
-    /// transient fault. Nothing is started, stopped or changed on disk -
-    /// only the marker is dropped, along with the restart-rate limiting
-    /// that came with it.
-    fn reset_failed(&self, unit: &str) -> Result<(), MasysError>;
-    /// Enable or disable a unit at boot.
-    ///
-    /// Deferred until the persistence-ownership guard had a shape: on a
-    /// declaratively managed host these either fail outright or are
-    /// undone by the next rebuild, and an "enabled" that silently
-    /// reverts is worse than no button at all.
-    /// `PlatformService::unit_ownership` is what the caller must consult
-    /// first.
-    fn enable(&self, unit: &str) -> Result<(), MasysError>;
-    fn disable(&self, unit: &str) -> Result<(), MasysError>;
-    /// Mask or unmask a unit - a symlink to `/dev/null` that makes the
-    /// unit unstartable by anything, including its own dependencies.
-    ///
-    /// Stronger than `disable`, which only removes it from the boot
-    /// path: a masked unit refuses a manual `start` too. The symlink
-    /// lands under `/etc/systemd/system`, the same place enable and
-    /// disable write, so callers consult
-    /// `PlatformService::unit_ownership` first for the same reason.
-    fn mask(&self, unit: &str) -> Result<(), MasysError>;
-    fn unmask(&self, unit: &str) -> Result<(), MasysError>;
+    /// `Enable`, `Disable`, `Mask` and `Unmask` change what happens at
+    /// boot, so callers consult `PlatformService::unit_ownership` first.
+    fn unit_verb(&self, unit: &str, verb: UnitVerb) -> Result<(), MasysError>;
     /// `systemctl edit` - opens the unit's drop-in override in `$EDITOR`.
     ///
     /// The one method here that takes over the terminal. Every other
@@ -180,7 +192,7 @@ pub trait SystemService {
     ///
     /// Changes what happens at boot, so callers consult
     /// `PlatformService::unit_ownership` first, exactly as they do for
-    /// `enable` and `disable`.
+    /// `UnitVerb::Enable` and `UnitVerb::Disable`.
     fn edit(&self, unit: &str) -> Result<(), MasysError>;
     fn kill(&self, pid: u32, signal: Signal) -> Result<(), MasysError>;
     /// `setpriority` - `value` is a raw nice value, -20..=19.

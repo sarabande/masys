@@ -15,7 +15,7 @@ use masys_domain::error::MasysError;
 use masys_domain::journal::{Entry, Priority};
 use masys_domain::platform::{BootPressure, Ownership, PendingReboot, PlatformId};
 use masys_domain::sample::Snapshot;
-use masys_domain::service::{IoNiceClass, PlatformService, Signal, SystemService};
+use masys_domain::service::{IoNiceClass, PlatformService, Signal, SystemService, UnitVerb};
 use masys_domain::unit::Unit;
 
 pub struct FakeSystemService {
@@ -103,39 +103,7 @@ impl SystemService for FakeSystemService {
             ..Default::default()
         })
     }
-    fn start(&self, _unit: &str) -> Result<(), MasysError> {
-        unimplemented!("no App method dispatches unit actions yet")
-    }
-    fn stop(&self, _unit: &str) -> Result<(), MasysError> {
-        unimplemented!("no App method dispatches unit actions yet")
-    }
-    fn restart(&self, _unit: &str) -> Result<(), MasysError> {
-        unimplemented!("no App method dispatches unit actions yet")
-    }
-    fn reload(&self, _unit: &str) -> Result<(), MasysError> {
-        unimplemented!("no App method dispatches unit actions yet")
-    }
-    fn reset_failed(&self, _unit: &str) -> Result<(), MasysError> {
-        unimplemented!("no method under test resets a failed unit")
-    }
-
-    fn try_restart(&self, _unit: &str) -> Result<(), MasysError> {
-        unimplemented!("no App method dispatches unit actions in this test")
-    }
-
-    fn enable(&self, _unit: &str) -> Result<(), MasysError> {
-        unimplemented!("no App method dispatches unit actions in this test")
-    }
-
-    fn mask(&self, _unit: &str) -> Result<(), MasysError> {
-        unimplemented!("no App method dispatches unit actions in this test")
-    }
-
-    fn unmask(&self, _unit: &str) -> Result<(), MasysError> {
-        unimplemented!("no App method dispatches unit actions in this test")
-    }
-
-    fn disable(&self, _unit: &str) -> Result<(), MasysError> {
+    fn unit_verb(&self, _unit: &str, _verb: UnitVerb) -> Result<(), MasysError> {
         unimplemented!("no App method dispatches unit actions in this test")
     }
 

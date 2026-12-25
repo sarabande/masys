@@ -1,7 +1,7 @@
 //! The definition itself, without a session around it. `tests/actions.rs`
 //! drives the state machine; this pins what a definition *is*.
 
-use masys_app::keymap::{Action, UnitVerb};
+use masys_app::keymap::{Action, UnitAction, UnitVerb};
 use masys_app::systemd_buffer::{Persistence, ownership_caveat, unit_transient};
 use masys_app::transient::{DefGroup, DefRow, TransientDef};
 use masys_domain::platform::Ownership;
@@ -35,7 +35,7 @@ fn def() -> TransientDef {
                     label: "enable",
                     note: None,
                     dimmed: true,
-                    action: Action::Unit(UnitVerb::Enable),
+                    action: Action::Unit(UnitAction::Run(UnitVerb::Enable)),
                 },
                 DefRow {
                     chord: 'l',
@@ -84,7 +84,10 @@ fn the_view_projects_every_field_but_the_action() {
 /// confirmation".
 #[test]
 fn a_dimmed_rows_chord_still_resolves() {
-    assert_eq!(def().action('e'), Some(Action::Unit(UnitVerb::Enable)));
+    assert_eq!(
+        def().action('e'),
+        Some(Action::Unit(UnitAction::Run(UnitVerb::Enable)))
+    );
     assert_eq!(def().action('l'), Some(Action::Logs));
     assert_eq!(
         def().action('z'),

@@ -40,7 +40,7 @@ fn a_path_outside_the_store_is_not_store_managed() {
 /// genuinely persists.
 #[test]
 fn a_unit_with_no_file_at_all_is_imperative() {
-    let ownership = NixosPlatform
+    let ownership = NixosPlatform::new()
         .unit_ownership("definitely-not-a-real-unit.service")
         .expect("an answer");
     assert_eq!(ownership, Ownership::Imperative);
@@ -48,7 +48,7 @@ fn a_unit_with_no_file_at_all_is_imperative() {
 
 #[test]
 fn the_platform_identifies_itself() {
-    assert_eq!(NixosPlatform.id(), PlatformId::NixOs);
+    assert_eq!(NixosPlatform::new().id(), PlatformId::NixOs);
 }
 
 /// Against the real host, where the only claim that holds everywhere is
@@ -70,7 +70,7 @@ fn the_platform_identifies_itself() {
 /// method answers nothing is an assertion with a shelf life.
 #[test]
 fn boot_pressure_never_guesses_at_what_boot_holds() {
-    let answer = NixosPlatform.boot_pressure().expect("an answer");
+    let answer = NixosPlatform::new().boot_pressure().expect("an answer");
     assert_eq!(answer.and_then(|pressure| pressure.reclaimable_bytes), None);
 }
 
@@ -80,8 +80,8 @@ fn boot_pressure_never_guesses_at_what_boot_holds() {
 /// would be masys contradicting itself in two places at once.
 #[test]
 fn the_neutral_port_and_the_declarative_one_agree_about_a_reboot() {
-    let state = NixosPlatform.reboot().expect("an answer");
-    let pending = NixosPlatform.pending_reboot().expect("an answer");
+    let state = NixosPlatform::new().reboot().expect("an answer");
+    let pending = NixosPlatform::new().pending_reboot().expect("an answer");
     assert_eq!(
         state.is_some(),
         pending.is_some(),
@@ -175,7 +175,7 @@ fn only_an_unchanged_kernel_and_initrd_may_say_the_reboot_can_wait() {
 /// for channels this host does not use.
 #[test]
 fn a_reported_profile_always_has_generations() {
-    for profile in NixosPlatform.profiles().expect("an answer") {
+    for profile in NixosPlatform::new().profiles().expect("an answer") {
         assert!(
             !profile.generations.is_empty(),
             "{:?} was reported with no generations",
@@ -200,7 +200,10 @@ fn a_reported_profile_always_has_generations() {
 /// drift that is not there.
 #[test]
 fn a_running_revision_is_a_whole_revision_or_nothing() {
-    let Some(rev) = NixosPlatform.running_nixpkgs_rev().expect("an answer") else {
+    let Some(rev) = NixosPlatform::new()
+        .running_nixpkgs_rev()
+        .expect("an answer")
+    else {
         return;
     };
     assert!(
@@ -240,7 +243,7 @@ fn a_generated_home_manager_unit_means_the_module_mode() {
         .unwrap_or(false);
     if generated {
         assert_eq!(
-            NixosPlatform.home_mode().expect("an answer"),
+            NixosPlatform::new().home_mode().expect("an answer"),
             HomeMode::Module
         );
     }
@@ -255,7 +258,7 @@ fn a_generated_home_manager_unit_means_the_module_mode() {
 fn a_store_managed_unit_says_how_the_change_fails() {
     // A real unit on this host, if it is NixOS; the test asserts the
     // shape of the answer rather than which branch this machine takes.
-    let ownership = NixosPlatform
+    let ownership = NixosPlatform::new()
         .unit_ownership("sshd.service")
         .expect("an answer");
     match ownership {

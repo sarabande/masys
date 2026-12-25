@@ -1,3 +1,5 @@
+//! Entities, port traits and triage rules for masys. No I/O.
+
 pub mod declarative;
 pub mod error;
 pub mod finding;
@@ -10,7 +12,6 @@ pub mod scan;
 pub mod service;
 pub mod triage;
 pub mod unit;
-pub mod unit_actions;
 
 pub use declarative::*;
 pub use error::MasysError;

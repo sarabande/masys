@@ -166,3 +166,90 @@ pub const BUFFERS: &[BufferSpec] = &[
         title: "log",
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    /// `Buffer::title` panics on a variant with no `BUFFERS` entry - the
+    /// doc on `Buffer::title` calls that deliberate, so this is what
+    /// catches a buffer that lost (or never got) its row, before the
+    /// header tries to draw it and panics at runtime instead.
+    #[test]
+    fn every_buffer_has_a_bufferspec_entry() {
+        for &buffer in Buffer::ALL {
+            let _ = buffer.title();
+        }
+    }
+
+    /// `Buffer::ALL` and `BUFFERS` are two hand-maintained lists of the
+    /// same enum. This is what notices if they ever drift apart - a
+    /// buffer named in one and not the other, or named twice in either.
+    #[test]
+    fn buffer_all_and_bufferspecs_name_exactly_the_same_set() {
+        let all: HashSet<Buffer> = Buffer::ALL.iter().copied().collect();
+        let specs: HashSet<Buffer> = BUFFERS.iter().map(|spec| spec.buffer).collect();
+        assert_eq!(
+            all.len(),
+            Buffer::ALL.len(),
+            "Buffer::ALL names a buffer more than once"
+        );
+        assert_eq!(
+            specs.len(),
+            BUFFERS.len(),
+            "BUFFERS names a buffer more than once"
+        );
+        assert_eq!(
+            all, specs,
+            "Buffer::ALL and BUFFERS must name exactly the same buffers"
+        );
+    }
+
+    /// The two tests above both compare `Buffer::ALL` against `BUFFERS`,
+    /// so a variant missing from *both* - the enum grows and nobody
+    /// updates either list - would pass them silently and only panic the
+    /// first time `title()` is called on it in production.
+    ///
+    /// This closes that gap at compile time instead: an exhaustive match
+    /// with no wildcard arm fails to build the moment a new `Buffer`
+    /// variant exists and is not named here, which forces it to be
+    /// decided before it can reach `Buffer::ALL` or `BUFFERS` unnoticed.
+    #[test]
+    fn every_buffer_variant_is_named_here() {
+        fn assert_known(buffer: Buffer) {
+            match buffer {
+                Buffer::Status
+                | Buffer::Procs
+                | Buffer::Systemd
+                | Buffer::Log
+                | Buffer::Io
+                | Buffer::Nix
+                | Buffer::Packages => {}
+            }
+        }
+        for &buffer in Buffer::ALL {
+            assert_known(buffer);
+        }
+    }
+
+    #[test]
+    fn chord_reads_the_digit_that_reaches_the_buffer() {
+        let status = BUFFERS
+            .iter()
+            .find(|spec| spec.buffer == Buffer::Status)
+            .unwrap();
+        assert_eq!(status.chord(), Some("1".to_string()));
+    }
+
+    /// The log buffer is a drill-down, not a ring entry - `key: None` -
+    /// so it must report no chord rather than, say, an empty string.
+    #[test]
+    fn a_buffer_outside_the_ring_has_no_chord() {
+        let log = BUFFERS
+            .iter()
+            .find(|spec| spec.buffer == Buffer::Log)
+            .unwrap();
+        assert_eq!(log.chord(), None);
+    }
+}

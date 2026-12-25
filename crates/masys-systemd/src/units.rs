@@ -136,60 +136,102 @@ impl StateStamps {
     }
 }
 
-fn get(
-    conn: &Connection,
-    path: &OwnedObjectPath,
-    iface: &str,
-    prop: &str,
-) -> Result<OwnedValue, MasysError> {
-    conn.call_method(
-        Some(DEST),
-        path.as_str(),
-        Some(PROPS_IF),
-        "Get",
-        &(iface, prop),
-    )
-    .and_then(|reply| reply.body().deserialize())
-    .map_err(|e| MasysError::System(format!("{prop}: {e}")))
+/// The three questions `units` asks of the system bus, and nothing else.
+///
+/// Every property read in this module is a `Properties.Get` on a path,
+/// plus the one `ListUnits` sweep and the `GetUnit` lookup, so this is the
+/// whole of the bus the unit path depends on. It exists so the polling
+/// logic in [`crate::poller`] can run against a recorded host: that logic
+/// has already produced a real bug (a failed read collapsing to zero) and
+/// until now was reachable only through a live D-Bus connection.
+pub trait UnitBus {
+    /// `Manager.ListUnits`.
+    fn list_units(&self) -> Result<Vec<ListedUnit>, MasysError>;
+    /// `Properties.Get(iface, prop)` on one unit's object path.
+    fn get(
+        &self,
+        path: &OwnedObjectPath,
+        iface: &str,
+        prop: &str,
+    ) -> Result<OwnedValue, MasysError>;
+    /// `Manager.GetUnit` - the object path of one named unit.
+    fn unit_path(&self, unit: &str) -> Result<OwnedObjectPath, MasysError>;
+}
+
+impl UnitBus for Connection {
+    fn list_units(&self) -> Result<Vec<ListedUnit>, MasysError> {
+        self.call_method(Some(DEST), MANAGER_PATH, Some(MANAGER_IF), "ListUnits", &())
+            .and_then(|reply| reply.body().deserialize())
+            .map_err(|e| MasysError::System(format!("ListUnits: {e}")))
+    }
+
+    fn get(
+        &self,
+        path: &OwnedObjectPath,
+        iface: &str,
+        prop: &str,
+    ) -> Result<OwnedValue, MasysError> {
+        self.call_method(
+            Some(DEST),
+            path.as_str(),
+            Some(PROPS_IF),
+            "Get",
+            &(iface, prop),
+        )
+        .and_then(|reply| reply.body().deserialize())
+        .map_err(|e| MasysError::System(format!("{prop}: {e}")))
+    }
+
+    fn unit_path(&self, unit: &str) -> Result<OwnedObjectPath, MasysError> {
+        self.call_method(
+            Some(DEST),
+            MANAGER_PATH,
+            Some(MANAGER_IF),
+            "GetUnit",
+            &(unit),
+        )
+        .and_then(|reply| reply.body().deserialize())
+        .map_err(|e| MasysError::System(format!("GetUnit {unit}: {e}")))
+    }
 }
 
 pub fn get_string(
-    conn: &Connection,
+    bus: &dyn UnitBus,
     path: &OwnedObjectPath,
     iface: &str,
     prop: &str,
 ) -> Result<String, MasysError> {
-    String::try_from(get(conn, path, iface, prop)?)
+    String::try_from(bus.get(path, iface, prop)?)
         .map_err(|e| MasysError::System(format!("{prop}: {e}")))
 }
 
 pub fn get_u64(
-    conn: &Connection,
+    bus: &dyn UnitBus,
     path: &OwnedObjectPath,
     iface: &str,
     prop: &str,
 ) -> Result<u64, MasysError> {
-    u64::try_from(get(conn, path, iface, prop)?)
+    u64::try_from(bus.get(path, iface, prop)?)
         .map_err(|e| MasysError::System(format!("{prop}: {e}")))
 }
 
 pub fn get_u32(
-    conn: &Connection,
+    bus: &dyn UnitBus,
     path: &OwnedObjectPath,
     iface: &str,
     prop: &str,
 ) -> Result<u32, MasysError> {
-    u32::try_from(get(conn, path, iface, prop)?)
+    u32::try_from(bus.get(path, iface, prop)?)
         .map_err(|e| MasysError::System(format!("{prop}: {e}")))
 }
 
 pub fn get_i32(
-    conn: &Connection,
+    bus: &dyn UnitBus,
     path: &OwnedObjectPath,
     iface: &str,
     prop: &str,
 ) -> Result<i32, MasysError> {
-    i32::try_from(get(conn, path, iface, prop)?)
+    i32::try_from(bus.get(path, iface, prop)?)
         .map_err(|e| MasysError::System(format!("{prop}: {e}")))
 }
 
@@ -252,14 +294,14 @@ impl ColdCache {
     }
 }
 
-pub fn read_cold(conn: &Connection, path: &OwnedObjectPath, kind: UnitKind) -> ColdProperties {
+pub fn read_cold(bus: &dyn UnitBus, path: &OwnedObjectPath, kind: UnitKind) -> ColdProperties {
     let is_service = kind == UnitKind::Service;
     ColdProperties {
-        enabled: get_string(conn, path, UNIT_IF, "UnitFileState")
+        enabled: get_string(bus, path, UNIT_IF, "UnitFileState")
             .map(|s| is_enabled(&s))
             .unwrap_or(false),
         cgroup: is_service
-            .then(|| get_string(conn, path, SERVICE_IF, "ControlGroup").ok())
+            .then(|| get_string(bus, path, SERVICE_IF, "ControlGroup").ok())
             .flatten()
             .filter(|c| !c.is_empty()),
         // `Slice` is served by each unit type's own interface, not by
@@ -267,23 +309,23 @@ pub fn read_cold(conn: &Connection, path: &OwnedObjectPath, kind: UnitKind) -> C
         // slice on `...systemd1.Slice`. A type that cannot be in a slice
         // has no such property, and the error is the answer.
         slice: sliceable_interface(kind)
-            .and_then(|iface| get_string(conn, path, iface, "Slice").ok())
+            .and_then(|iface| get_string(bus, path, iface, "Slice").ok())
             .filter(|s| !s.is_empty()),
         // `Triggers` lives on `Unit`, not on the per-type interface, so
         // one read covers timers, paths and activation sockets alike -
         // and answers empty for everything that starts nothing.
-        triggers: get_strings(conn, path, UNIT_IF, "Triggers"),
+        triggers: get_strings(bus, path, UNIT_IF, "Triggers"),
     }
 }
 
 /// A `as` property, or empty when the unit does not have one.
 pub fn get_strings(
-    conn: &Connection,
+    bus: &dyn UnitBus,
     path: &OwnedObjectPath,
     iface: &str,
     prop: &str,
 ) -> Vec<String> {
-    get(conn, path, iface, prop)
+    bus.get(path, iface, prop)
         .ok()
         .and_then(|value| Vec::<String>::try_from(value).ok())
         .unwrap_or_default()
@@ -318,9 +360,9 @@ fn sliceable_interface(kind: UnitKind) -> Option<&'static str> {
 /// along with. Both timestamps are microseconds since the epoch, and
 /// systemd reports 0 rather than absent for "no next elapse" and "never
 /// fired", which are genuinely different facts from a time of zero.
-pub fn read_timer(conn: &Connection, path: &OwnedObjectPath) -> Option<Timer> {
+pub fn read_timer(bus: &dyn UnitBus, path: &OwnedObjectPath) -> Option<Timer> {
     let at = |prop: &str| {
-        get_u64(conn, path, TIMER_IF, prop)
+        get_u64(bus, path, TIMER_IF, prop)
             .ok()
             .filter(|v| *v > 0)
             .map(|usec| usec / 1000)
@@ -328,7 +370,7 @@ pub fn read_timer(conn: &Connection, path: &OwnedObjectPath) -> Option<Timer> {
     Some(Timer {
         next_ms: at("NextElapseUSecRealtime"),
         last_ms: at("LastTriggerUSec"),
-        activates: get_string(conn, path, TIMER_IF, "Unit").ok()?,
+        activates: get_string(bus, path, TIMER_IF, "Unit").ok()?,
     })
 }
 
@@ -337,18 +379,6 @@ pub fn read_timer(conn: &Connection, path: &OwnedObjectPath) -> Option<Timer> {
 /// `units()` gets these free in the `ListUnits` reply, but a detail read
 /// is triggered by a keypress and has no reply to hand - and asking for
 /// one path is cheaper than re-listing 366 of them.
-pub fn unit_path(conn: &Connection, unit: &str) -> Result<OwnedObjectPath, MasysError> {
-    conn.call_method(
-        Some(DEST),
-        MANAGER_PATH,
-        Some(MANAGER_IF),
-        "GetUnit",
-        &(unit),
-    )
-    .and_then(|reply| reply.body().deserialize())
-    .map_err(|e| MasysError::System(format!("GetUnit {unit}: {e}")))
-}
-
 /// One unit's on-demand properties.
 ///
 /// Each is read independently and a failure yields `None` rather than
@@ -356,39 +386,39 @@ pub fn unit_path(conn: &Connection, unit: &str) -> Result<OwnedObjectPath, Masys
 /// accounting, and the error that says so is the answer, not a fault.
 /// `MemoryCurrent` and friends also report `u64::MAX` for "not accounted",
 /// which is filtered here so the view never renders 16 exabytes.
-pub fn read_detail(conn: &Connection, path: &OwnedObjectPath) -> masys_domain::unit::UnitDetail {
+pub fn read_detail(bus: &dyn UnitBus, path: &OwnedObjectPath) -> masys_domain::unit::UnitDetail {
     let counter = |iface: &str, prop: &str| {
-        get_u64(conn, path, iface, prop)
+        get_u64(bus, path, iface, prop)
             .ok()
             .filter(|v| *v != u64::MAX)
     };
     masys_domain::unit::UnitDetail {
-        description: get_string(conn, path, UNIT_IF, "Description")
+        description: get_string(bus, path, UNIT_IF, "Description")
             .ok()
             .filter(|d| !d.is_empty()),
         // `success` on a healthy unit, and the reason on a broken one.
-        result: get_string(conn, path, SERVICE_IF, "Result")
+        result: get_string(bus, path, SERVICE_IF, "Result")
             .ok()
             .filter(|r| !r.is_empty()),
-        documentation: get_strings(conn, path, UNIT_IF, "Documentation"),
+        documentation: get_strings(bus, path, UNIT_IF, "Documentation"),
         memory_peak_bytes: counter(SERVICE_IF, "MemoryPeak"),
         tasks_max: counter(SERVICE_IF, "TasksMax"),
         io_read_bytes: counter(SERVICE_IF, "IOReadBytes"),
         io_write_bytes: counter(SERVICE_IF, "IOWriteBytes"),
         ip_ingress_bytes: counter(SERVICE_IF, "IPIngressBytes"),
         ip_egress_bytes: counter(SERVICE_IF, "IPEgressBytes"),
-        fragment_path: get_string(conn, path, UNIT_IF, "FragmentPath")
+        fragment_path: get_string(bus, path, UNIT_IF, "FragmentPath")
             .ok()
             .filter(|p| !p.is_empty()),
         // MainPID is 0 for a unit with no running process, which is a
         // different fact from a pid of zero and must not render as one.
-        main_pid: get_u32(conn, path, SERVICE_IF, "MainPID")
+        main_pid: get_u32(bus, path, SERVICE_IF, "MainPID")
             .ok()
             .filter(|pid| *pid > 0),
         tasks: counter(SERVICE_IF, "TasksCurrent"),
         memory_bytes: counter(SERVICE_IF, "MemoryCurrent"),
         cpu_nsec: counter(SERVICE_IF, "CPUUsageNSec"),
-        cgroup: get_string(conn, path, SERVICE_IF, "ControlGroup")
+        cgroup: get_string(bus, path, SERVICE_IF, "ControlGroup")
             .ok()
             .filter(|c| !c.is_empty()),
     }

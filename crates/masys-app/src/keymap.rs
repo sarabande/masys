@@ -84,7 +84,7 @@ pub enum Action {
     PrevSection,
 
     /// Units: a systemctl verb against the unit under the cursor.
-    Unit(UnitVerb),
+    Unit(UnitAction),
     /// Nix: an operation against the row under the cursor.
     Nix(NixVerb),
     /// Nix: open the popup for one verb-family, regardless of the row
@@ -326,49 +326,37 @@ pub enum NixFamily {
     Search,
 }
 
-/// The systemctl verbs the Units buffer offers.
+pub use masys_domain::service::UnitVerb;
+
+/// What the Units buffer offers on a unit: a verb the port runs, or
+/// `systemctl edit`, which owns the terminal and so is not one of them.
+///
+/// The split follows the port: [`UnitVerb`] is exactly what
+/// `SystemService::unit_verb` can run, and `edit` is its own method. This
+/// type is where the buffer's policy - labels, the persistence guard,
+/// which verbs need a failed unit - lives, because it holds for `Edit`
+/// too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnitVerb {
-    Start,
-    Stop,
-    Restart,
-    /// Restart, but only if the unit is already running. The safe form
-    /// for picking up a new config: `restart` would start whatever
-    /// somebody had deliberately stopped, and this leaves it stopped.
-    TryRestart,
-    /// Re-read the unit's configuration without dropping what it is
-    /// serving. On the port since the domain crate landed and unbound
-    /// until now, which made it unreachable.
-    Reload,
-    Enable,
-    Disable,
-    /// A symlink to `/dev/null`: the unit becomes unstartable by
-    /// anything, its own dependencies included. Stronger than disable,
-    /// which only takes it off the boot path.
-    Mask,
-    Unmask,
-    /// Clears a failed state. Not a lifecycle verb - nothing starts or
-    /// stops - which is why it is the one that applies only to a unit
-    /// that has actually failed.
-    ResetFailed,
+pub enum UnitAction {
+    Run(UnitVerb),
     /// `systemctl edit` - the unit's drop-in override, in `$EDITOR`.
     Edit,
 }
 
-impl UnitVerb {
+impl UnitAction {
     pub fn label(self) -> &'static str {
         match self {
-            UnitVerb::Start => "start",
-            UnitVerb::Stop => "stop",
-            UnitVerb::Restart => "restart",
-            UnitVerb::TryRestart => "try-restart",
-            UnitVerb::Reload => "reload",
-            UnitVerb::Enable => "enable",
-            UnitVerb::Disable => "disable",
-            UnitVerb::Mask => "mask",
-            UnitVerb::Unmask => "unmask",
-            UnitVerb::ResetFailed => "reset failed",
-            UnitVerb::Edit => "edit",
+            UnitAction::Run(UnitVerb::Start) => "start",
+            UnitAction::Run(UnitVerb::Stop) => "stop",
+            UnitAction::Run(UnitVerb::Restart) => "restart",
+            UnitAction::Run(UnitVerb::TryRestart) => "try-restart",
+            UnitAction::Run(UnitVerb::Reload) => "reload",
+            UnitAction::Run(UnitVerb::Enable) => "enable",
+            UnitAction::Run(UnitVerb::Disable) => "disable",
+            UnitAction::Run(UnitVerb::Mask) => "mask",
+            UnitAction::Run(UnitVerb::Unmask) => "unmask",
+            UnitAction::Run(UnitVerb::ResetFailed) => "reset failed",
+            UnitAction::Edit => "edit",
         }
     }
 
@@ -390,17 +378,17 @@ impl UnitVerb {
         // either refuses outright or rewrites on the next rebuild.
         matches!(
             self,
-            UnitVerb::Enable
-                | UnitVerb::Disable
-                | UnitVerb::Edit
-                | UnitVerb::Mask
-                | UnitVerb::Unmask
+            UnitAction::Run(UnitVerb::Enable)
+                | UnitAction::Run(UnitVerb::Disable)
+                | UnitAction::Edit
+                | UnitAction::Run(UnitVerb::Mask)
+                | UnitAction::Run(UnitVerb::Unmask)
         )
     }
 
     /// Whether the verb only makes sense on a unit that has failed.
     pub fn needs_failure(self) -> bool {
-        matches!(self, UnitVerb::ResetFailed)
+        matches!(self, UnitAction::Run(UnitVerb::ResetFailed))
     }
 }
 
@@ -643,7 +631,24 @@ fn owner(action: Action) -> &'static [Buffer] {
         // too - and being owned is what keeps it out of every other
         // buffer's footer.
         Action::JumpToFinding => &[Buffer::Status],
-        _ => &[],
+        // Global, and named so a new action cannot become one by omission:
+        // a buffer-specific key forgotten here would be a protected global.
+        Action::MoveDown
+        | Action::MoveUp
+        | Action::PageDown
+        | Action::PageUp
+        | Action::MoveTop
+        | Action::MoveBottom
+        | Action::Cycle
+        | Action::CycleAll
+        | Action::ToggleDetail
+        | Action::Quit
+        | Action::Refresh
+        | Action::Help
+        | Action::Open(_)
+        | Action::Filter
+        | Action::NextSection
+        | Action::PrevSection => &[],
     }
 }
 
@@ -674,7 +679,30 @@ fn reachable(registry: &Registry, action: Action) -> bool {
     match action {
         Action::Open(buffer) => registry.contains(buffer),
         Action::Nix(_) | Action::NixMenu(_) => registry.contains(Buffer::Nix),
-        _ => true,
+        Action::MoveDown
+        | Action::MoveUp
+        | Action::PageDown
+        | Action::PageUp
+        | Action::MoveTop
+        | Action::MoveBottom
+        | Action::Cycle
+        | Action::CycleAll
+        | Action::ToggleDetail
+        | Action::Quit
+        | Action::Refresh
+        | Action::Help
+        | Action::SortBy(_)
+        | Action::Filter
+        | Action::Kill(_)
+        | Action::Nice(_)
+        | Action::NextSection
+        | Action::PrevSection
+        | Action::Unit(_)
+        | Action::Transient
+        | Action::Logs
+        | Action::ToggleOrder
+        | Action::JumpToFinding
+        | Action::GoToUnit => true,
     }
 }
 
@@ -1051,18 +1079,39 @@ pub const ACTIONS: &[(&str, Action)] = &[
     ("kill", Action::Kill(Signal::Kill)),
     ("nice_down", Action::Nice(1)),
     ("nice_up", Action::Nice(-1)),
-    ("unit_start", Action::Unit(UnitVerb::Start)),
-    ("unit_stop", Action::Unit(UnitVerb::Stop)),
-    ("unit_restart", Action::Unit(UnitVerb::Restart)),
-    ("unit_try_restart", Action::Unit(UnitVerb::TryRestart)),
-    ("unit_reload", Action::Unit(UnitVerb::Reload)),
-    ("unit_enable", Action::Unit(UnitVerb::Enable)),
+    ("unit_start", Action::Unit(UnitAction::Run(UnitVerb::Start))),
+    ("unit_stop", Action::Unit(UnitAction::Run(UnitVerb::Stop))),
+    (
+        "unit_restart",
+        Action::Unit(UnitAction::Run(UnitVerb::Restart)),
+    ),
+    (
+        "unit_try_restart",
+        Action::Unit(UnitAction::Run(UnitVerb::TryRestart)),
+    ),
+    (
+        "unit_reload",
+        Action::Unit(UnitAction::Run(UnitVerb::Reload)),
+    ),
+    (
+        "unit_enable",
+        Action::Unit(UnitAction::Run(UnitVerb::Enable)),
+    ),
     ("transient", Action::Transient),
-    ("unit_disable", Action::Unit(UnitVerb::Disable)),
-    ("unit_reset_failed", Action::Unit(UnitVerb::ResetFailed)),
-    ("unit_edit", Action::Unit(UnitVerb::Edit)),
-    ("unit_mask", Action::Unit(UnitVerb::Mask)),
-    ("unit_unmask", Action::Unit(UnitVerb::Unmask)),
+    (
+        "unit_disable",
+        Action::Unit(UnitAction::Run(UnitVerb::Disable)),
+    ),
+    (
+        "unit_reset_failed",
+        Action::Unit(UnitAction::Run(UnitVerb::ResetFailed)),
+    ),
+    ("unit_edit", Action::Unit(UnitAction::Edit)),
+    ("unit_mask", Action::Unit(UnitAction::Run(UnitVerb::Mask))),
+    (
+        "unit_unmask",
+        Action::Unit(UnitAction::Run(UnitVerb::Unmask)),
+    ),
     ("unit_logs", Action::Logs),
     (
         "nix_rebuild_switch",

@@ -1,6 +1,6 @@
 use masys_domain::error::MasysError;
-use masys_domain::service::{IoNiceClass, Signal};
-use masys_systemd::actions::{clamp_nice, ioprio_value, kill, renice, signal_number};
+use masys_domain::service::{IoNiceClass, Signal, UnitVerb};
+use masys_systemd::actions::{clamp_nice, ioprio_value, kill, renice, signal_number, verb_arg};
 
 #[test]
 fn every_signal_maps_to_its_number() {
@@ -10,6 +10,43 @@ fn every_signal_maps_to_its_number() {
     assert_eq!(signal_number(Signal::Int), libc::SIGINT);
     assert_eq!(signal_number(Signal::Usr1), libc::SIGUSR1);
     assert_eq!(signal_number(Signal::Usr2), libc::SIGUSR2);
+}
+
+/// `try-restart` and `reset-failed` are the two spellings that are not the
+/// variant name lowercased; before this, nothing but the live tests checked
+/// that the right word reached `systemctl`.
+#[test]
+fn every_verb_maps_to_its_systemctl_word() {
+    let words: Vec<_> = [
+        UnitVerb::Start,
+        UnitVerb::Stop,
+        UnitVerb::Restart,
+        UnitVerb::TryRestart,
+        UnitVerb::Reload,
+        UnitVerb::Enable,
+        UnitVerb::Disable,
+        UnitVerb::Mask,
+        UnitVerb::Unmask,
+        UnitVerb::ResetFailed,
+    ]
+    .into_iter()
+    .map(verb_arg)
+    .collect();
+    assert_eq!(
+        words,
+        [
+            "start",
+            "stop",
+            "restart",
+            "try-restart",
+            "reload",
+            "enable",
+            "disable",
+            "mask",
+            "unmask",
+            "reset-failed"
+        ]
+    );
 }
 
 /// The kernel silently clamps an out-of-range nice rather than refusing

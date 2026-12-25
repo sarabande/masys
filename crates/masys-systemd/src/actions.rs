@@ -7,7 +7,25 @@
 //! refused.
 
 use masys_domain::error::MasysError;
-use masys_domain::service::{IoNiceClass, Signal};
+use masys_domain::service::{IoNiceClass, Signal, UnitVerb};
+
+/// The `systemctl` argument for a verb. Exhaustive, so a new [`UnitVerb`]
+/// cannot reach the adapter without being given one; the two that differ
+/// from their variant name are hyphenated, which is `systemctl`'s spelling.
+pub fn verb_arg(verb: UnitVerb) -> &'static str {
+    match verb {
+        UnitVerb::Start => "start",
+        UnitVerb::Stop => "stop",
+        UnitVerb::Restart => "restart",
+        UnitVerb::TryRestart => "try-restart",
+        UnitVerb::Reload => "reload",
+        UnitVerb::Enable => "enable",
+        UnitVerb::Disable => "disable",
+        UnitVerb::Mask => "mask",
+        UnitVerb::Unmask => "unmask",
+        UnitVerb::ResetFailed => "reset-failed",
+    }
+}
 
 /// The signal numbers, named rather than taken from `libc::SIGTERM` so
 /// the mapping from masys's own `Signal` is visible in one place.

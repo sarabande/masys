@@ -1,6 +1,6 @@
 use masys_app::buffer::{Buffer, BufferGates, Registry};
 use masys_app::key::{Key, KeyCode};
-use masys_app::keymap::{Action, Keymap, Sort, UnitVerb};
+use masys_app::keymap::{Action, Keymap, Sort, UnitAction, UnitVerb};
 
 /// The two hosts masys has to be right on: one with a declarative service
 /// and one without.
@@ -913,7 +913,9 @@ fn enable_is_reachable_from_the_transient_that_took_its_key() {
         "`e` went to the transient"
     );
     assert!(
-        actions_in_transients().contains(&Action::Unit(masys_app::keymap::UnitVerb::Enable)),
+        actions_in_transients().contains(&Action::Unit(masys_app::keymap::UnitAction::Run(
+            UnitVerb::Enable
+        ))),
         "and enable went with it"
     );
 }
@@ -1016,7 +1018,9 @@ fn a_per_buffer_action_can_be_rebound() {
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(
         keymap.resolve(Buffer::Systemd, Key::char('z')),
-        Some(Action::Unit(masys_app::keymap::UnitVerb::Restart))
+        Some(Action::Unit(masys_app::keymap::UnitAction::Run(
+            UnitVerb::Restart
+        )))
     );
     assert_eq!(
         keymap.resolve(Buffer::Procs, Key::char('z')),
@@ -1037,7 +1041,7 @@ fn a_unit_verb_resolves_in_the_nix_buffer_as_well_as_the_systemd_one() {
     for buffer in [Buffer::Systemd, Buffer::Nix] {
         assert_eq!(
             keymap.resolve(buffer, Key::char('r')),
-            Some(Action::Unit(UnitVerb::Restart)),
+            Some(Action::Unit(UnitAction::Run(UnitVerb::Restart))),
             "{buffer:?}"
         );
         assert_eq!(
@@ -1070,7 +1074,7 @@ fn the_nix_operations_took_their_own_letters_and_left_r_to_units() {
 
     assert_eq!(
         keymap.resolve(Buffer::Nix, Key::char('r')),
-        Some(Action::Unit(UnitVerb::Restart))
+        Some(Action::Unit(UnitAction::Run(UnitVerb::Restart)))
     );
     for chord in ['a', 'd', 'c'] {
         assert!(

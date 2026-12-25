@@ -1,0 +1,14 @@
+version: 2
+updates:
+  # rustsec/audit-check only catches disclosed vulnerabilities; it would
+  # not have caught Cargo.lock drifting 112 commits behind with nothing
+  # vulnerable in the gap. This is what catches that case: a weekly PR
+  # for whatever moved, vulnerable or not.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::nix_buffer::keep_last_good;
+use crate::reading::keep_last_good;
 use masys_domain::error::MasysError;
 use masys_domain::finding::{
     Finding, FindingKind, PressureResource, Severity, Thresholds, UnreadableSource,

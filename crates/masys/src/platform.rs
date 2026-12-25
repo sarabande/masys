@@ -55,7 +55,7 @@ pub fn select_platform(os_release: Option<&str>) -> Box<dyn PlatformService> {
         });
     };
     if is_nixos(os_release) {
-        return Box::new(NixosPlatform);
+        return Box::new(NixosPlatform::new());
     }
     if is_debian(os_release) {
         return Box::new(DebianPlatform);
@@ -74,7 +74,7 @@ pub fn select_platform(os_release: Option<&str>) -> Box<dyn PlatformService> {
 /// software installed.
 pub fn select_packages(os_release: &str) -> Option<Box<dyn PackageService>> {
     if is_nixos(os_release) {
-        return Some(Box::new(NixosPlatform));
+        return Some(Box::new(NixosPlatform::new()));
     }
     if is_debian(os_release) {
         return Some(Box::new(DebianPlatform));
@@ -91,7 +91,7 @@ pub fn select_packages(os_release: &str) -> Option<Box<dyn PackageService>> {
 /// really is NixOS the buffer going missing is a visible failure rather
 /// than a screen of dashes pretending to be readings.
 pub fn select_declarative(os_release: &str) -> Option<Box<dyn DeclarativeService>> {
-    is_nixos(os_release).then(|| Box::new(NixosPlatform) as Box<dyn DeclarativeService>)
+    is_nixos(os_release).then(|| Box::new(NixosPlatform::new()) as Box<dyn DeclarativeService>)
 }
 
 /// The `PlatformService` for a distro nothing recognises.

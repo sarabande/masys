@@ -40,7 +40,7 @@ use crate::buffer::Buffer;
 use crate::io_buffer::IoBuffer;
 use crate::jump::{Jump, RowTarget, row_named};
 use crate::key::{Key, KeyCode};
-use crate::keymap::{Action, Keymap, NixFamily, NixVerb, UnitVerb};
+use crate::keymap::{Action, Keymap, NixFamily, NixVerb, UnitAction};
 use crate::log_buffer::LogBuffer;
 use crate::nix_buffer::{NixBuffer, NixOffer};
 use crate::packages_buffer::PackagesBuffer;
@@ -73,7 +73,7 @@ enum Pending {
     },
     Unit {
         unit: String,
-        verb: UnitVerb,
+        verb: UnitAction,
     },
     /// A Nix operation that changes the machine. The arguments are
     /// already resolved: which generation, which profile, which
@@ -1783,7 +1783,7 @@ impl App {
                 // and the caller is asked for it.
                 Pending::Unit {
                     unit,
-                    verb: UnitVerb::Edit,
+                    verb: UnitAction::Edit,
                 } => {
                     self.suspended = Some(Suspended::EditUnit(unit));
                     self.rebuild();
@@ -1797,20 +1797,11 @@ impl App {
                     self.rebuild();
                     return Flow::Suspend;
                 }
-                Pending::Unit { unit, verb } => {
-                    let result = match verb {
-                        UnitVerb::Start => self.system.start(&unit),
-                        UnitVerb::Stop => self.system.stop(&unit),
-                        UnitVerb::Restart => self.system.restart(&unit),
-                        UnitVerb::TryRestart => self.system.try_restart(&unit),
-                        UnitVerb::Reload => self.system.reload(&unit),
-                        UnitVerb::Enable => self.system.enable(&unit),
-                        UnitVerb::Disable => self.system.disable(&unit),
-                        UnitVerb::Mask => self.system.mask(&unit),
-                        UnitVerb::Unmask => self.system.unmask(&unit),
-                        UnitVerb::ResetFailed => self.system.reset_failed(&unit),
-                        UnitVerb::Edit => unreachable!("handled above"),
-                    };
+                Pending::Unit {
+                    unit,
+                    verb: UnitAction::Run(verb),
+                } => {
+                    let result = self.system.unit_verb(&unit, verb);
                     self.report(result);
                 }
             }
@@ -1981,7 +1972,7 @@ impl App {
     /// an operator finding that out afterwards is exactly what the design
     /// built `Ownership::Declarative` to prevent. It is named in the
     /// prompt rather than reported after the fact.
-    fn ask_unit(&mut self, verb: UnitVerb) {
+    fn ask_unit(&mut self, verb: UnitAction) {
         let Some(unit) = self.selected_unit() else {
             return;
         };

@@ -20,7 +20,7 @@ use masys_domain::unit::{ActiveState, Unit, UnitDetail, UnitKind};
 use masys_view::{Node, SectionKind};
 use std::collections::{HashMap, HashSet};
 
-use crate::keymap::{Action, UnitVerb};
+use crate::keymap::{Action, UnitAction, UnitVerb};
 use crate::transient::{DefGroup, DefRow, TransientDef};
 
 /// What the session knows about the open units.
@@ -579,9 +579,9 @@ pub fn unit_transient(unit: &str, ownership: Option<&Ownership>) -> TransientDef
     };
 
     let persistence = [
-        ('e', "enable", UnitVerb::Enable),
-        ('d', "disable", UnitVerb::Disable),
-        ('m', "mask", UnitVerb::Mask),
+        ('e', "enable", UnitAction::Run(UnitVerb::Enable)),
+        ('d', "disable", UnitAction::Run(UnitVerb::Disable)),
+        ('m', "mask", UnitAction::Run(UnitVerb::Mask)),
     ]
     .into_iter()
     .map(|(chord, label, verb)| DefRow {
@@ -624,10 +624,10 @@ pub fn unit_transient(unit: &str, ownership: Option<&Ownership>) -> TransientDef
 
 fn runtime_rows() -> Vec<DefRow> {
     [
-        ('s', "start", UnitVerb::Start),
-        ('S', "stop", UnitVerb::Stop),
-        ('r', "restart", UnitVerb::Restart),
-        ('R', "reload", UnitVerb::Reload),
+        ('s', "start", UnitAction::Run(UnitVerb::Start)),
+        ('S', "stop", UnitAction::Run(UnitVerb::Stop)),
+        ('r', "restart", UnitAction::Run(UnitVerb::Restart)),
+        ('R', "reload", UnitAction::Run(UnitVerb::Reload)),
     ]
     .into_iter()
     .map(|(chord, label, verb)| DefRow {

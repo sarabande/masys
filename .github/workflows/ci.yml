@@ -61,3 +61,16 @@ jobs:
         run: echo "MASYS_LIBSYSTEMD=$(ldconfig -p | awk '/libsystemd\.so\.0/ {print $NF; exit}')" >> "$GITHUB_ENV"
       - name: Test against libsystemd
         run: cargo test -p masys-systemd
+
+  # Cargo.lock drifting out of date is how this tree ended up ~112 commits
+  # behind on dependencies with nobody noticing. This job checks every push
+  # and PR against the RustSec advisory database so a newly disclosed
+  # vulnerability in a locked dependency shows up here instead of being
+  # found later.
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}

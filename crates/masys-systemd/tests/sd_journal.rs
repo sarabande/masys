@@ -59,13 +59,13 @@ fn the_library_path_reads_the_same_journal_as_journalctl() {
         "every entry is stamped"
     );
     // Origin too, which this path reads independently of the JSON one.
-    // A unit-scoped query matches `_SYSTEMD_UNIT=` and a kernel record
-    // carries no such field, so every entry here is userspace - and
-    // `Unknown` would mean this reader failed to get a field journald
-    // stamps on everything, which is the answer worth catching.
+    // Which transport is not ours to assert: a unit-scoped match can
+    // return `_TRANSPORT=kernel` records as well (journald's own on some
+    // hosts). `Unknown` would mean this reader failed to get a field
+    // journald stamps on everything, which is the answer worth catching.
     assert!(
-        entries.iter().all(|e| e.origin == Origin::Userspace),
-        "a unit's own log is userspace, and the transport was read: {:?}",
+        entries.iter().all(|e| e.origin != Origin::Unknown),
+        "the transport was read: {:?}",
         entries.iter().map(|e| e.origin).collect::<Vec<_>>()
     );
 

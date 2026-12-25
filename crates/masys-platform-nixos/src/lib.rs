@@ -6,6 +6,7 @@
 //! deliberately still unanswered - the guard is what blocks the Units
 //! buffer's enable/disable, and it is what this crate exists for today.
 
+pub mod host;
 pub mod inputs;
 pub mod links;
 pub mod ops;
@@ -15,9 +16,13 @@ use masys_domain::declarative::{
     DeclarativeService, HomeMode, Input, InputSource, Inputs, NixOp, Profile, ProfileKind,
     RebootState,
 };
+use std::path::Path;
+
 use masys_domain::error::MasysError;
 use masys_domain::platform::{BootPressure, Ownership, Package, PendingReboot, PlatformId};
 use masys_domain::service::{PackageService, PlatformService};
+
+pub use host::Host;
 
 /// Where NixOS keeps everything it manages. A unit whose definition
 /// resolves in here is generated from configuration.
@@ -38,16 +43,36 @@ const CHANNELS: &str = "/nix/var/nix/profiles/per-user/root";
 /// `/etc/systemd/system` is a real writable directory will let the
 /// enable succeed and then quietly undo it on the next rebuild - which
 /// needs a different warning from one that refuses immediately.
-fn wants_writable() -> bool {
-    std::path::Path::new(UNIT_DIR)
+fn wants_writable(host: &Host) -> bool {
+    host.path(UNIT_DIR)
         .join("multi-user.target.wants")
         .metadata()
         .map(|meta| !meta.permissions().readonly())
         .unwrap_or(false)
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct NixosPlatform;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NixosPlatform {
+    host: Host,
+}
+
+impl Default for NixosPlatform {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl NixosPlatform {
+    /// This machine.
+    pub fn new() -> Self {
+        Self { host: Host::real() }
+    }
+
+    /// Against some other host - a tempdir tree in a test.
+    pub fn at(host: Host) -> Self {
+        Self { host }
+    }
+}
 
 /// Whether this host is NixOS, from `/etc/os-release`'s `ID`.
 ///
@@ -70,11 +95,15 @@ pub fn is_nixos(os_release: &str) -> bool {
 /// resolving it would conclude that every unit is hand-managed, which is
 /// exactly backwards.
 pub fn is_store_managed(fragment_path: &str) -> bool {
+    store_managed(&Host::real(), fragment_path)
+}
+
+fn store_managed(host: &Host, fragment_path: &str) -> bool {
     if fragment_path.is_empty() {
         return false;
     }
-    std::fs::canonicalize(fragment_path)
-        .map(|resolved| resolved.starts_with(STORE))
+    std::fs::canonicalize(host.path(fragment_path))
+        .map(|resolved| resolved.starts_with(host.path(STORE)))
         .unwrap_or_else(|_| fragment_path.starts_with(STORE))
 }
 
@@ -232,7 +261,7 @@ impl PackageService for NixosPlatform {
     /// so here is better than a list that silently means something
     /// narrower than its title.
     fn packages(&self) -> Result<Vec<Package>, MasysError> {
-        let entries = std::fs::read_dir(SYSTEM_PATH_BIN).map_err(MasysError::Io)?;
+        let entries = std::fs::read_dir(self.host.path(SYSTEM_PATH_BIN)).map_err(MasysError::Io)?;
         let mut targets: Vec<String> = Vec::new();
         for entry in entries {
             let entry = entry.map_err(MasysError::Io)?;
@@ -254,7 +283,7 @@ impl PackageService for NixosPlatform {
             // directory is the component after `/nix/store/`. A binary
             // that resolves outside the store is not a package this can
             // name, and there is nothing to report about it.
-            let Ok(relative) = path.strip_prefix("/nix/store") else {
+            let Ok(relative) = path.strip_prefix(self.host.path(STORE)) else {
                 continue;
             };
             if let Some(dir) = relative
@@ -305,7 +334,7 @@ impl PlatformService for NixosPlatform {
     /// other distro's, so it is genuinely imperative.
     fn unit_ownership(&self, unit: &str) -> Result<Ownership, MasysError> {
         let fragment = format!("{UNIT_DIR}/{unit}");
-        if !is_store_managed(&fragment) {
+        if !store_managed(&self.host, &fragment) {
             return Ok(Ownership::Imperative);
         }
         Ok(Ownership::Declarative {
@@ -315,7 +344,7 @@ impl PlatformService for NixosPlatform {
             // things to plan around, and on this host it is the second:
             // the directory `systemctl enable` must write its symlink
             // into resolves into the read-only store.
-            note: if wants_writable() {
+            note: if wants_writable(&self.host) {
                 "generated from configuration".to_string()
             } else {
                 "refused now - the unit directory is read-only".to_string()
@@ -418,7 +447,7 @@ pub fn reboot_state(
 /// file exists and I was refused it", and the second must not be reported
 /// as an absence - a permission error would otherwise render as a host
 /// with no GC policy, which is a finding somebody would act on.
-fn read_if_present(path: &str) -> Result<Option<String>, MasysError> {
+fn read_if_present(path: &Path) -> Result<Option<String>, MasysError> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -436,26 +465,28 @@ impl DeclarativeService for NixosPlatform {
         // is merely left unflagged. And `Err` would cost the whole
         // generations list - every row, read from a different directory
         // entirely - to avoid losing one annotation on it.
-        let booted = std::fs::canonicalize("/run/booted-system")
+        let booted = std::fs::canonicalize(self.host.path("/run/booted-system"))
             .ok()
             .map(|path| path.to_string_lossy().to_string());
         // `None` rather than a relative path when `HOME` is unset:
         // `PathBuf::default().join(..)` yields `.local/state/nix/profiles`,
         // which would read whatever happens to sit under the working
         // directory and report it as this user's generations.
-        let home = std::env::var_os("HOME")
-            .map(|home| std::path::PathBuf::from(home).join(".local/state/nix/profiles"));
+        let home = self
+            .host
+            .var("HOME")
+            .map(|home| self.host.path(home).join(".local/state/nix/profiles"));
 
         let sources = [
             (
                 ProfileKind::System,
-                Some(std::path::PathBuf::from(PROFILES)),
+                Some(self.host.path(PROFILES)),
                 "system",
             ),
             (ProfileKind::Home, home, "profile"),
             (
                 ProfileKind::Channels,
-                Some(std::path::PathBuf::from(CHANNELS)),
+                Some(self.host.path(CHANNELS)),
                 "channels",
             ),
         ];
@@ -495,7 +526,7 @@ impl DeclarativeService for NixosPlatform {
         // needed on the strength of a read that was refused is the exact
         // false statement this method exists to prevent, and it is the one
         // the stub this replaced was written to avoid making.
-        let resolve = |path: &str| match std::fs::canonicalize(path) {
+        let resolve = |path: &str| match std::fs::canonicalize(self.host.path(path)) {
             Ok(resolved) => Ok(Some(resolved.to_string_lossy().to_string())),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(MasysError::Io(error)),
@@ -506,7 +537,7 @@ impl DeclarativeService for NixosPlatform {
         // toward "this can wait". Propagating instead would replace a
         // conservative answer with no answer at all.
         let link = |base: &str, name: &str| {
-            std::fs::read_link(format!("{base}/{name}"))
+            std::fs::read_link(self.host.path(base).join(name))
                 .ok()
                 .map(|path| path.to_string_lossy().to_string())
         };
@@ -535,7 +566,7 @@ impl DeclarativeService for NixosPlatform {
     /// at all here: `/etc/systemd/system` is a symlink into the read-only
     /// store, and the generated units are its contents.
     fn home_mode(&self) -> Result<HomeMode, MasysError> {
-        let module = match std::fs::read_dir(UNIT_DIR) {
+        let module = match std::fs::read_dir(self.host.path(UNIT_DIR)) {
             Ok(entries) => entries.flatten().any(|entry| {
                 entry
                     .file_name()
@@ -568,14 +599,14 @@ impl DeclarativeService for NixosPlatform {
         // "home-manager not installed" and dimmed `h` on the strength of
         // a look that never happened. An `Err` is what "could not find
         // out" is spelled as here.
-        let Some(path) = std::env::var_os("PATH") else {
+        let Some(path) = self.host.var("PATH") else {
             return Err(MasysError::Platform(
                 "PATH is unset, so there is nowhere to look for home-manager".to_string(),
             ));
         };
-        let standalone = std::env::split_paths(&path)
+        let standalone = std::env::split_paths(path)
             .filter(|dir| !dir.as_os_str().is_empty())
-            .any(|dir| dir.join("home-manager").exists());
+            .any(|dir| self.host.path(dir).join("home-manager").exists());
         Ok(if standalone {
             HomeMode::Standalone
         } else {
@@ -584,7 +615,7 @@ impl DeclarativeService for NixosPlatform {
     }
 
     fn inputs(&self) -> Result<Option<Inputs>, MasysError> {
-        if let Some(lock_path) = crate::inputs::locate_lock(None) {
+        if let Some(lock_path) = crate::inputs::locate_lock_in(&self.host, None) {
             // `?` rather than `read_if_present`: `locate_lock` only yields
             // a path it has already seen as a file, so a failure here is a
             // lock that exists and could not be read - an error, and never
@@ -601,7 +632,7 @@ impl DeclarativeService for NixosPlatform {
         // with generations is what says this host uses them.
         let channels = crate::profiles::read_profile(
             ProfileKind::Channels,
-            std::path::Path::new(CHANNELS),
+            &self.host.path(CHANNELS),
             "channels",
             None,
         )?;
@@ -646,7 +677,9 @@ impl DeclarativeService for NixosPlatform {
     /// `nix-gc-start`; spawning a shell to echo back a constant would cost
     /// a subprocess and buy no accuracy.
     fn running_nixpkgs_rev(&self) -> Result<Option<String>, MasysError> {
-        let Some(script) = read_if_present("/run/current-system/sw/bin/nixos-version")? else {
+        let Some(script) =
+            read_if_present(&self.host.path("/run/current-system/sw/bin/nixos-version"))?
+        else {
             return Ok(None);
         };
         // The `--json` branch emits `"nixpkgsRevision":"<rev>"`. Split on
@@ -685,7 +718,8 @@ impl DeclarativeService for NixosPlatform {
         // finding worth reporting. A read that *fails* is not: a
         // permission error here would otherwise be indistinguishable from
         // "no policy", and the row would quietly claim the host has none.
-        let Some(unit) = read_if_present(&format!("{UNIT_DIR}/nix-gc.service"))? else {
+        let Some(unit) = read_if_present(&self.host.path(format!("{UNIT_DIR}/nix-gc.service")))?
+        else {
             return Ok(None);
         };
         let Some(exec) = unit
@@ -697,7 +731,7 @@ impl DeclarativeService for NixosPlatform {
         let Some(script_path) = exec.split_whitespace().next() else {
             return Ok(None);
         };
-        let Some(script) = read_if_present(script_path)? else {
+        let Some(script) = read_if_present(&self.host.path(script_path))? else {
             return Ok(None);
         };
         Ok(script
@@ -716,7 +750,7 @@ impl DeclarativeService for NixosPlatform {
     /// reach the very `0` the paragraph above forbids. Counting requires
     /// every entry, so a failure to read one is a failure to count.
     fn gc_roots(&self) -> Result<u32, MasysError> {
-        match std::fs::read_dir("/nix/var/nix/gcroots/auto") {
+        match std::fs::read_dir(self.host.path("/nix/var/nix/gcroots/auto")) {
             Ok(entries) => {
                 let mut count = 0u32;
                 for entry in entries {

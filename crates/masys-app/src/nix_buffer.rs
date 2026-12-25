@@ -19,12 +19,12 @@ use masys_domain::declarative::{
     DeclarativeService, Generation, HomeMode, InputSource, Inputs, NixOp, Profile, ProfileKind,
     RebootState, RebuildVerb,
 };
-use masys_domain::error::MasysError;
 use masys_domain::sample::Filesystem;
 use masys_domain::unit::Unit;
 use masys_view::{Node, SectionKind, SwitchRow};
 
 use crate::keymap::{Action, NixFamily, NixVerb};
+use crate::reading::keep_last_good;
 use crate::systemd_buffer::{Expanded, severity, unit_rows};
 use crate::transient::{DefGroup, DefRow, TransientDef};
 
@@ -830,27 +830,6 @@ fn selected_generation(node: Option<&Node>) -> Option<(&Generation, ProfileKind)
             generation, kind, ..
         }) => Some((generation, *kind)),
         _ => None,
-    }
-}
-
-/// Takes a port's answer, and keeps the last good one where the read
-/// failed.
-///
-/// The rule every declarative read follows, named once rather than
-/// restated seven times. `Err` from these methods means "could not find
-/// out", and storing what `unwrap_or_default` would produce - no
-/// generations, no reboot pending, no gc policy, nothing pinning the
-/// store - turns a read failure into a positive claim about the host.
-/// Every one of those claims is actionable, and every one of them is
-/// wrong.
-///
-/// `Ok(None)` still overwrites, and has to: the port documents `None` as
-/// a real answer wherever it returns one - booted and current are the same
-/// store path, this configuration pins nothing - so holding a stale `Some`
-/// over it would leave a reboot showing as pending after the reboot.
-pub(crate) fn keep_last_good<T>(slot: &mut T, read: Result<T, MasysError>) {
-    if let Ok(reading) = read {
-        *slot = reading;
     }
 }
 

@@ -20,7 +20,7 @@
 //! (A `View` is a picture and a buffer is a place. This paragraph had the
 //! two the wrong way round until 2026-08-30.)
 
-use crate::nix_buffer::keep_last_good;
+use crate::reading::keep_last_good;
 use masys_domain::error::MasysError;
 use masys_domain::platform::Package;
 use masys_domain::service::PackageService;

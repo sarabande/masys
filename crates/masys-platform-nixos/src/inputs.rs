@@ -92,10 +92,21 @@ pub fn parse_lock(text: &str) -> Result<Vec<Input>, MasysError> {
 /// costs one `env::var`. Reading a variable another tool defines is not a
 /// dependency on that tool.
 pub fn locate_lock(configured: Option<&str>) -> Option<std::path::PathBuf> {
+    locate_lock_in(&crate::Host::real(), configured)
+}
+
+/// [`locate_lock`] against some other host: its environment, and every
+/// candidate directory re-rooted under it.
+pub fn locate_lock_in(host: &crate::Host, configured: Option<&str>) -> Option<std::path::PathBuf> {
+    let var = |name: &str| {
+        host.var(name)
+            .and_then(|value| value.to_str())
+            .map(str::to_string)
+    };
     let candidates = [
         configured.map(str::to_string),
-        std::env::var("NH_FLAKE").ok(),
-        std::env::var("FLAKE").ok(),
+        var("NH_FLAKE"),
+        var("FLAKE"),
         Some("/etc/nixos".to_string()),
     ];
     candidates
@@ -109,7 +120,7 @@ pub fn locate_lock(configured: Option<&str>) -> Option<std::path::PathBuf> {
             // always yields something and made the equivalent fallback
             // dead code.
             let path = dir.split_once('#').map_or(dir.as_str(), |(head, _)| head);
-            std::path::PathBuf::from(path).join("flake.lock")
+            host.path(path).join("flake.lock")
         })
         .find(|path| path.is_file())
 }
